@@ -198,8 +198,8 @@ function auth_ask($cmd)
     return ($ret);
 }
 
-/* "admin" for who knows the password of the site, as before; "moder" for
-   a user with USER_FLAG_TY_MODER (bin/users_manage.sh moder <user>) with
+/* "admin" or "moder", as userauth tells: an admin (USER_FLAG_TY_ADMIN) or
+   a user with USER_FLAG_TY_MODER (bin/users_manage.sh moder <user>), with
    its own session; FALSE for the others.
    $G_umgmt_who: who is acting, for the log of the actions */
 $G_umgmt_who = "";
@@ -217,16 +217,14 @@ function check_auth()
     $private = md5($G_alarm_passwd.$remote_ip.$sess);
     $res = auth_ask(array("cmd" => "userauth", "sess" => $sess, "private" => $private,
                           "the_end" => "true"));
-    if ($res != FALSE && $res['val'] == 200) {
-        $G_umgmt_who = "admin";
-        return ("admin");
+    if ($res == FALSE || $res['val'] != 200 || !isset($res['desc']) || !isset($res['login'])) {
+        return (FALSE);
     }
-    $res = auth_ask(array("cmd" => "modauth", "sess" => $sess, "the_end" => "true"));
-    if ($res != FALSE && $res['val'] == 200 && isset($res['desc'])) {
-        $G_umgmt_who = $res['desc'];
-        return ("moder");
+    if ($res['desc'] != "admin" && $res['desc'] != "moder") {
+        return (FALSE);
     }
-    return (FALSE);
+    $G_umgmt_who = $res['login'];
+    return ($res['desc']);
 }
 
 /* every action of the page, with who did it: LEGAL_PATH/usermgmt.log

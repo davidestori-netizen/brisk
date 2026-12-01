@@ -1508,6 +1508,7 @@ class Sac_a_push {
         // "cmd" => "userauth", "sess" => 'xxxxxxxxxxx', 'private' => 'it_must_be_correct',
         //           'the_end' => 'true' );
         // cmd=userauth&sess=52d796ac08c47&private=yourpasswd192.168.122.152d796ac08c47&the_end=true
+        // the reply: val=200, desc=the role ("admin" or "moder"), login=the user
         if ($cmd['cmd'] == 'userauth') {
             if (!isset($cmd['sess']) || !isset($cmd['private'])) {
                 return cmd_return(401, 'malformed cmd');
@@ -1515,10 +1516,10 @@ class Sac_a_push {
             /* The reply goes back to whoever reached the control channel, so
                the three refusals answer alike: telling them apart would let
                anyone probing sessions learn which ones exist and which belong
-               to an admin. usermgmt.php only looks for 200. The reason goes
-               to the log, without the session, which is a credential, and
-               never with G_alarm_passwd, which is also the password of
-               admin.php and the key of the mail verification hashes.
+               to an admin or a moderator. usermgmt.php only looks for 200. The
+               reason goes to the log, without the session, which is a
+               credential, and never with G_alarm_passwd, which is also the
+               password of admin.php and the key of the mail verification hashes.
                hash_equals: a != stops at the first differing byte. */
             $idx = -1;
             if (($user = $this->app->get_user($cmd['sess'], $idx)) == FALSE) {
@@ -1526,40 +1527,27 @@ class Sac_a_push {
                 return cmd_return(403, 'denied');
             }
 
-            if (($user->flags & USER_FLAG_TY_ADMIN) == 0x00) {
-                fprintf(STDERR, "DIRECT: userauth refused: [%s] from [%s] is not an admin\n",
+            if (($user->flags & USER_FLAG_TY_ADMIN) != 0x00) {
+                $role = 'admin';
+            }
+            else if ($user->is_moder()) {
+                $role = 'moder';
+            }
+            else {
+                fprintf(STDERR, "DIRECT: userauth refused: [%s] from [%s] is not an admin or a moderator\n",
                         $user->name, $user->ip);
                 return cmd_return(403, 'denied');
             }
 
             if (!hash_equals(md5($G_alarm_passwd.$user->ip.$user->sess), (string)$cmd['private'])) {
-                fprintf(STDERR, "DIRECT: userauth refused: wrong hash for admin [%s] from [%s]\n",
-                        $user->name, $user->ip);
+                fprintf(STDERR, "DIRECT: userauth refused: wrong hash for %s [%s] from [%s]\n",
+                        $role, $user->name, $user->ip);
                 return cmd_return(403, 'denied');
             }
 
-            return cmd_return(200, 'success');
-        }
-
-        // "cmd" => "modauth", "sess" => 'xxxxxxxxxxx', 'the_end' => 'true'
-        // a moderator (USER_FLAG_TY_MODER in the type of the user) with its own session: no
-        // password of the site; the reply carries the login, for the log
-        if ($cmd['cmd'] == 'modauth') {
-            if (!isset($cmd['sess'])) {
-                return cmd_return(401, 'malformed cmd');
-            }
-            $idx = -1;
-            if (($user = $this->app->get_user($cmd['sess'], $idx)) == FALSE) {
-                fprintf(STDERR, "DIRECT: modauth refused: no such session\n");
-                return cmd_return(403, 'denied');
-            }
-            if (!$user->is_moder()) {
-                fprintf(STDERR, "DIRECT: modauth refused: [%s] from [%s] is not a moderator\n",
-                        $user->name, $user->ip);
-                return cmd_return(403, 'denied');
-            }
-
-            return cmd_return(200, $user->name);
+            $ret = cmd_return(200, $role);
+            $ret['login'] = $user->name;
+            return $ret;
         }
 
         return cmd_return(501, 'no cmd found');
