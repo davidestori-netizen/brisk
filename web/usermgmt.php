@@ -127,8 +127,8 @@ Benvenuto e buone partite, mop.<br>',
                                                  'en' => 'nickname %s approved, it was seen as %s'),
                       'mg_refused_ok'  => array( 'it' => 'Nome %s rifiutato: continua a giocare come %s',
                                                  'en' => 'Nickname %s refused, it keeps playing seen as %s'),
-                      'mg_repeated'    => array( 'it' => 'Nessuna azione eseguita: la pagina era stata ricaricata o era vecchia. Qui sotto c\'è la lista aggiornata.',
-                                                 'en' => 'Nothing done: the page was reloaded or old. The list below is up to date.'),
+                      'mg_repeated'    => array( 'it' => 'Nessuna azione eseguita: la pagina era vecchia o aperta anche in un\'altra scheda. Qui sotto c\'è la lista aggiornata.',
+                                                 'en' => 'Nothing done: the page was old or open in another tab too. The list below is up to date.'),
                       'mg_reason_ask'  => array( 'it' => 'Perché rifiuti questo nickname? Facoltativo: se lo scrivi, lo leggerà il giocatore nella mail (massimo 60 caratteri).',
                                                  'en' => 'Why do you refuse this nickname? Optional: if written, the player will read it in the e-mail (60 characters at most).'),
                       'mg_reason_one'  => array( 'it' => 'Stai rifiutando il nickname %s. Motivo facoltativo: se lo scrivi, lo leggerà il giocatore nella mail (massimo 60 caratteri).',
@@ -270,6 +270,51 @@ function umgmt_row_login($code)
 function umgmt_not_waiting($code, $login)
 {
     return (eschtml(sprintf(umgmt_txt('mg_not_waiting'), ($login != "" ? $login : "#" . $code))) . "<br>\n");
+}
+
+/* Post/Redirect/Get: the results of an action are kept in a file of the
+   temporary directory, named by a random code that only the cookie of the
+   browser knows, and the browser is sent back to the list with a GET. A
+   reload asks the list again and does not send the form a second time.
+   FALSE if they cannot be kept: the page is shown at once, as before */
+define('UMGMT_RES_PFX', 'brisk_umgmt_');
+define('UMGMT_RES_TTL', 3600);
+
+function umgmt_result_save($status)
+{
+    $dir = sys_get_temp_dir();
+
+    /* the results nobody came to read */
+    foreach (glob($dir . "/" . UMGMT_RES_PFX . "*") ?: array() as $old) {
+        if (($mtime = @filemtime($old)) !== FALSE && $mtime < time() - UMGMT_RES_TTL)
+            @unlink($old);
+    }
+    $res_code = bin2hex(random_bytes(16));
+    $res_file = $dir . "/" . UMGMT_RES_PFX . $res_code;
+    if (@file_put_contents($res_file, $status, LOCK_EX) === FALSE) {
+        error_log("usermgmt: the results of the action cannot be kept in " . $dir);
+        return (FALSE);
+    }
+    @chmod($res_file, 0600);
+    setcookie('umgmt_res', $res_code, array('httponly' => TRUE, 'samesite' => 'Strict'));
+
+    return (TRUE);
+}
+
+/* the results kept by umgmt_result_save(), once: "" if there are none */
+function umgmt_result_take()
+{
+    if (!isset($_COOKIE['umgmt_res']) || !is_string($_COOKIE['umgmt_res']))
+        return ("");
+    setcookie('umgmt_res', '', array('expires' => 1, 'httponly' => TRUE, 'samesite' => 'Strict'));
+    if (preg_match('/^[0-9a-f]{32}$/', $_COOKIE['umgmt_res']) != 1)
+        return ("");
+    $res_file = sys_get_temp_dir() . "/" . UMGMT_RES_PFX . $_COOKIE['umgmt_res'];
+    if (($status = @file_get_contents($res_file)) === FALSE)
+        return ("");
+    @unlink($res_file);
+
+    return ($status);
 }
 
 /* the moderators do not delete: deleting frees the e-mail */
@@ -696,15 +741,21 @@ SELECT usr.*, guar.login AS guar_login
     }
     else { // if ($_GET['do'] ...
         /* every form of the list carries a code used only once, kept also in a
-           cookie: a reload (the browser sends the same form again), an old page
-           or a form sent from another site do not match and nothing is done */
+           cookie: an old page (another tab, the back button) or a form sent
+           from another site do not match and nothing is done. A reload does
+           not send the form again: see umgmt_result_save() */
         $form_ok = (isset($_POST['f_code']) && isset($_COOKIE['umgmt_code'])
                     && hash_equals((string)$_COOKIE['umgmt_code'], (string)$_POST['f_code']));
         $form_code = bin2hex(random_bytes(16));
         setcookie('umgmt_code', $form_code, array('httponly' => TRUE, 'samesite' => 'Strict'));
-        if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] == 'POST' && $form_ok == FALSE) {
+        $is_post = (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] == 'POST');
+        if ($is_post && $form_ok == FALSE) {
             $status .= eschtml(umgmt_txt('mg_repeated')) . "<br>";
             $_POST = array();
+        }
+        else if (!$is_post) {
+            /* the results of the action that sent the browser here */
+            $status .= umgmt_result_take();
         }
 
         /* the buttons at the right of a row: the same action, on that player only */
@@ -1056,6 +1107,10 @@ Saluti e buone partite, mop.', $usr_obj->login);
             }
         }
         $status .= ob_get_clean();
+        if ($is_post && umgmt_result_save($status)) {
+            header("Location: " . $_SERVER['REQUEST_URI'], TRUE, 303);
+            exit;
+        }
         {
             do {
             if (($bdb = BriskDB::create()) == FALSE) {
