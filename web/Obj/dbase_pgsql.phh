@@ -536,8 +536,11 @@ class BriskDB
         GLOBAL $G_dbpfx;
 
         /* only a refused nickname can change, and it goes back to be checked:
-           a nickname waiting for the moderators cannot change under them */
-        $user_sql = sprintf("UPDATE %susers SET login = lower('%s'), disa_reas = %d
+           a nickname waiting for the moderators cannot change under them.
+           A new request, also with a name already refused: the version
+           grows, so the old pages of usermgmt.php do not act on it */
+        $user_sql = sprintf("UPDATE %susers SET login = lower('%s'), disa_reas = %d,
+                                     nick_req_ver = nick_req_ver + 1
                                  WHERE code = %d AND disa_reas = %d;",
                             $G_dbpfx, escsql($login), USER_DIS_REA_NU_TOBECHK,
                             $code, USER_DIS_REA_NU_NICKREF);
@@ -552,8 +555,9 @@ class BriskDB
     /* the login of the account $code is approved: its temporary nickname
        (the row in users_nicktmp) and the "to be checked" reason go away,
        and from now on the others see the login; fails if the account does
-       not wait for a check any more or its login is not $login */
-    function user_nick_approve($code, $login)
+       not wait for a check any more, or its login is not $login, or the
+       version of the request (users.nick_req_ver) is not $ver */
+    function user_nick_approve($code, $login, $ver)
     {
         GLOBAL $G_dbpfx;
 
@@ -561,12 +565,12 @@ class BriskDB
            is updated first, the temporary nickname goes away only if it was
            the expected one, also when two moderators act together */
         $user_sql = sprintf("WITH upd AS (UPDATE %susers SET disa_reas = %d
-                WHERE code = %d AND disa_reas = %d AND login = '%s'
+                WHERE code = %d AND disa_reas = %d AND login = '%s' AND nick_req_ver = %d
                     AND EXISTS (SELECT 1 FROM %susers_nicktmp WHERE ucode = %d)
                 RETURNING code)
             DELETE FROM %susers_nicktmp WHERE ucode IN (SELECT code FROM upd);",
                             $G_dbpfx, USER_DIS_REA_NONE, $code, USER_DIS_REA_NU_TOBECHK, escsql($login),
-                            $G_dbpfx, $code, $G_dbpfx);
+                            (int)$ver, $G_dbpfx, $code, $G_dbpfx);
 
         if ( ! (($user_pg  = $this->query($user_sql)) != FALSE && pg_affected_rows($user_pg) == 1) ) {
              return FALSE;

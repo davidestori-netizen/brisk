@@ -266,6 +266,19 @@ function umgmt_row_login($code)
     return ($_POST['f_login'][$code]);
 }
 
+/* the version of the nickname request (users.nick_req_ver) shown in the row
+   of the account $code: a player can ask again a nickname already refused,
+   and the login alone would match an old page; -1 if the form does not have
+   it, that matches no row */
+function umgmt_row_ver($code)
+{
+    if (!isset($_POST['f_ver']) || !is_array($_POST['f_ver'])
+        || !isset($_POST['f_ver'][$code]) || !is_string($_POST['f_ver'][$code])
+        || !preg_match('/^[0-9]{1,9}$/', $_POST['f_ver'][$code]))
+        return (-1);
+    return ((int)$_POST['f_ver'][$code]);
+}
+
 /* the message for a row that is not any more as the form showed it */
 function umgmt_not_waiting($code, $login)
 {
@@ -806,15 +819,16 @@ SELECT usr.*, guar.login AS guar_login
                 if ($id <= 0)
                     continue;
                 $row_login = umgmt_row_login($id);
+                $row_ver = umgmt_row_ver($id);
 
-                // retrieve the user, if it still waits with the login shown in the form
+                // retrieve the user, if it still waits with the login and the request shown in the form
                 $usr_sql = sprintf("
 SELECT usr.*, guar.login AS guar_login
      FROM %susers_vis AS usr
      JOIN %susers AS guar ON guar.code = usr.guar_code
-     WHERE usr.disa_reas = %d AND usr.code = %d AND usr.login = '%s';",
+     WHERE usr.disa_reas = %d AND usr.code = %d AND usr.login = '%s' AND usr.nick_req_ver = %d;",
                                    $G_dbpfx, $G_dbpfx,
-                                   USER_DIS_REA_NU_TOBECHK, $id, escsql($row_login));
+                                   USER_DIS_REA_NU_TOBECHK, $id, escsql($row_login), $row_ver);
                 if (($usr_pg = pg_query($bdb->dbconn->db(), $usr_sql)) == FALSE) {
                     log_crit("stat-day: select from tournaments failed");
                     break;
@@ -830,7 +844,7 @@ SELECT usr.*, guar.login AS guar_login
                    as login; approved, the temporary nickname and the "*" go away
                    and the others see the login */
                 if ($usr_obj->nick_tmp !== NULL) {
-                    if ($bdb->user_nick_approve($usr_obj->code, $usr_obj->login) == FALSE) {
+                    if ($bdb->user_nick_approve($usr_obj->code, $usr_obj->login, $row_ver) == FALSE) {
                         echo "fail nick approval<br>";
                         continue;
                     }
@@ -913,6 +927,7 @@ Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), eschtml($usr_obj->n
                 if ($id <= 0)
                     continue;
                 $row_login = umgmt_row_login($id);
+                $row_ver = umgmt_row_ver($id);
 
                 // check existence of username or email
                 $is_trans = FALSE;
@@ -926,9 +941,9 @@ Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), eschtml($usr_obj->n
 SELECT usr.*, guar.login AS guar_login
      FROM %susers_vis AS usr
      JOIN %susers AS guar ON guar.code = usr.guar_code
-     WHERE usr.disa_reas = %d AND usr.code = %d AND usr.login = '%s';",
+     WHERE usr.disa_reas = %d AND usr.code = %d AND usr.login = '%s' AND usr.nick_req_ver = %d;",
                                $G_dbpfx, $G_dbpfx,
-                                       USER_DIS_REA_NU_TOBECHK, $id, escsql($row_login));
+                                       USER_DIS_REA_NU_TOBECHK, $id, escsql($row_login), $row_ver);
 
 
                     if (($usr_pg = pg_query($bdb->dbconn->db(), $usr_sql)) == FALSE) {
@@ -966,9 +981,9 @@ SELECT usr.*, guar.login AS guar_login
                         $reason_htm = ($reason != "" ? "Motivo: " . eschtml($reason) . "<br>\n" : "");
                         /* the state changes first, and only if it was still waiting:
                            a refusal saved by nobody, or done twice, sends no mail */
-                        if (($upd_pg = $bdb->query(sprintf("UPDATE %susers SET disa_reas = %d WHERE code = %d AND disa_reas = %d AND login = '%s';",
+                        if (($upd_pg = $bdb->query(sprintf("UPDATE %susers SET disa_reas = %d WHERE code = %d AND disa_reas = %d AND login = '%s' AND nick_req_ver = %d;",
                                                            $G_dbpfx, USER_DIS_REA_NU_NICKREF, $usr_obj->code,
-                                                           USER_DIS_REA_NU_TOBECHK, escsql($usr_obj->login)))) == FALSE
+                                                           USER_DIS_REA_NU_TOBECHK, escsql($usr_obj->login), $row_ver))) == FALSE
                             || pg_affected_rows($upd_pg) != 1) {
                             $status .= umgmt_not_waiting($id, $usr_obj->login);
                             continue 2;
@@ -1003,8 +1018,8 @@ Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), $reason_htm, eschtm
 
                     /* only if it still waits: done twice, or accepted by someone else
                        in the meantime, nothing is deleted and no mail is sent */
-                    $del_sql = sprintf("DELETE FROM %susers WHERE code = %d AND disa_reas = %d AND login = '%s';",
-                                       $G_dbpfx, $usr_obj->code, USER_DIS_REA_NU_TOBECHK, escsql($usr_obj->login));
+                    $del_sql = sprintf("DELETE FROM %susers WHERE code = %d AND disa_reas = %d AND login = '%s' AND nick_req_ver = %d;",
+                                       $G_dbpfx, $usr_obj->code, USER_DIS_REA_NU_TOBECHK, escsql($usr_obj->login), $row_ver);
 
                     if (($del_pg = pg_query($bdb->dbconn->db(), $del_sql)) == FALSE) {
                         log_crit(sprintf("Delete user %d failed", $usr_obj->code));
@@ -1177,9 +1192,12 @@ SELECT usr.*, guar.login AS guar_login
                         . " " . $btn_ban;
                 }
 
-                /* the name the moderator is looking at, see umgmt_row_login() */
-                $row_login = sprintf("<input type=\"hidden\" name=\"f_login[%d]\" value=\"%s\">",
-                                     $usr_obj->code, htmlspecialchars($usr_obj->login, ENT_QUOTES));
+                /* the name the moderator is looking at and its request, see
+                   umgmt_row_login() and umgmt_row_ver() */
+                $row_login = sprintf("<input type=\"hidden\" name=\"f_login[%d]\" value=\"%s\">"
+                                     . "<input type=\"hidden\" name=\"f_ver[%d]\" value=\"%d\">",
+                                     $usr_obj->code, htmlspecialchars($usr_obj->login, ENT_QUOTES),
+                                     $usr_obj->code, (int)$usr_obj->nick_req_ver);
 
                 /* the moderators start with nothing checked: a wrong click on the
                    buttons at the bottom must not touch every player */

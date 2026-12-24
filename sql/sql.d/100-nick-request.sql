@@ -13,7 +13,9 @@
 --  nickname while there is one, the login otherwise. Everything public
 --  (room, tables, rankings) uses it; logs, mails and bans use the login.
 --  PostgreSQL expands "u.*" when the view is made: a column added later to
---  users shows in the view only after running this file again.
+--  users shows in the view only after dropping and making it again, as
+--  115-nick-req-ver.sql does (CREATE OR REPLACE VIEW cannot add a column
+--  before nick_tmp).
 --
 --  A database that ran an older version of this file has to drop what it
 --  made by hand, before running this one:
