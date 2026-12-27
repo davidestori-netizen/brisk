@@ -86,7 +86,8 @@ function main()
     $login = FALSE;
     $error = "";
     $done = FALSE;
-    $passwd_mailed = FALSE;
+    $passwd_asked = !empty($_POST['mail_passwd']); // the player wants the password by e-mail too
+    $is_mailed = FALSE;
 
     if ($bdb != FALSE && preg_match('/^[0-9a-f]{48}$/D', $secret)) {
         $r_sql = sprintf("SELECT login FROM %spasswd_reset WHERE code_hash = '%s' AND used IS NULL
@@ -128,9 +129,13 @@ function main()
                 $done = TRUE;
                 $m_pg = $bdb->query(sprintf("SELECT email FROM %susers WHERE login = '%s';", $G_dbpfx, escsql($login)));
                 if ($m_pg != FALSE && pg_num_rows($m_pg) == 1)
-                    $passwd_mailed = (@passwd_notice(pg_fetch_object($m_pg, 0)->email, $login,
-                                                      (empty($_POST['mail_passwd']) ? NULL : $passwd1))
-                                      && !empty($_POST['mail_passwd']));
+                    $is_mailed = @passwd_notice(pg_fetch_object($m_pg, 0)->email, $login,
+                                                ($passwd_asked ? $passwd1 : NULL));
+                /* the password is changed anyway: the player knows it, the mail is
+                   only a notice. Without it the owner does not know of a change
+                   made by someone else, so leave a trace */
+                if (!$is_mailed)
+                    error_log(sprintf("new_password: password changed but notice NOT SENT (%s)", $login));
             }
             else {
                 $bdb->transaction('ROLLBACK');
@@ -145,7 +150,8 @@ function main()
 <?php if ($done) { ?>
   <h1>Fatto!</h1>
   <p>La password di <b><?php echo isc_h($login); ?></b> è stata cambiata.</p>
-  <p>Ora entra con il tuo nome e la nuova password. <?php echo ($passwd_mailed ? "Te l'abbiamo mandata anche per email, come hai chiesto." : "Segnatela su un foglietto: per sicurezza non la mostriamo."); ?></p>
+  <p>Ora entra con il tuo nome e la nuova password. <?php echo ($passwd_asked && $is_mailed ? "Te l'abbiamo mandata anche per email, come hai chiesto." : "Segnatela su un foglietto: per sicurezza non la mostriamo."); ?></p>
+  <?php if ($passwd_asked && !$is_mailed) { ?><div class="err">Non siamo riusciti a mandarti l'email con la password: la nuova password vale lo stesso, ma segnatela adesso.</div><?php } ?>
   <a class="btn action" href="index.php?n=<?php echo rawurlencode($login); ?>">Entra</a>
 <?php } else if ($login === FALSE) { ?>
   <h1>Link scaduto o già usato</h1>
@@ -164,7 +170,7 @@ function main()
     <button type="button" class="show_btn" onclick="show()">Mostra</button></div>
     <label for="passwd2">Ripeti la password</label>
     <input id="passwd2" name="passwd2" type="password" autocomplete="new-password" maxlength="30" required>
-    <label class="cbox"><input type="checkbox" name="mail_passwd" value="1"<?php echo (!empty($_POST['mail_passwd']) ? ' checked' : ''); ?>> Ricevi la password anche via email</label>
+    <label class="cbox"><input type="checkbox" name="mail_passwd" value="1"<?php echo ($passwd_asked ? ' checked' : ''); ?>> Ricevi la password anche via email</label>
     <div style="margin:14px 0;padding:12px 14px;background:#fff6c8;border:1px solid #e0c34a;border-radius:8px;font-size:20px;line-height:1.5">Quando premi <b>Salva</b>, il browser può chiederti <b>«Vuoi salvare la password?»</b>: clicca <b>Salva</b>, così le prossime volte entri da solo.</div>
     <button type="submit" class="action">Salva la password</button>
   </form>
