@@ -475,6 +475,7 @@ function index_wr_main(&$brisk, $remote_addr_full, $get, $post, $cookie)
             else {
                 // check existence of username or email
                 $is_trans = FALSE;
+                $is_done = FALSE;
                 do {
                     if (($bdb = BriskDB::create()) == FALSE)
                         break;
@@ -538,14 +539,26 @@ function index_wr_main(&$brisk, $remote_addr_full, $get, $post, $cookie)
                         fprintf(STDERR, "ERROR: store mail FAILED\n");
                         break;
                     }
+                    /* saved first, and only then told to the player */
+                    if ($bdb->transaction('COMMIT') == FALSE) {
+                        fprintf(STDERR, "ERROR: warranty COMMIT FAILED\n");
+                        break;
+                    }
+                    $is_trans = FALSE;
+                    $is_done = TRUE;
                     $user->comm[$user->step % COMM_N] = "gst.st = ".($user->step+1)."; ";
                     /* MLANG: "<br>Il nominativo &egrave; stato inoltrato all\'amministratore.<br><br>Nell\'arco di pochi giorni vi verr&agrave;<br><br>notificata l\'avvenuta registrazione." */
                     $user->comm[$user->step % COMM_N] .=  show_notify($mlang_indwr['warrrepl'][$G_lang], 0, $mlang_indwr['btn_close'][$G_lang], 400, 150);
                     $user->step_inc();
                     echo "1";
-                    $bdb->transaction('COMMIT');
                 } while(FALSE);
-                $bdb->transaction('ROLLBACK');
+                /* without a connection there is no $bdb: calling it here stopped
+                   the daemon */
+                if ($is_trans)
+                    $bdb->transaction('ROLLBACK');
+                /* the failures above that have no message of their own */
+                if (!$is_done && $mesg_to_user == "")
+                    $mesg_to_user = nickserv_msg($dt, $mlang_indwr['commerr'][$G_lang]);
             }
 
         }
