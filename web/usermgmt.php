@@ -125,6 +125,8 @@ Benvenuto e buone partite, mop.<br>',
                                                  'en' => 'Only the administrator can delete (for an offensive nickname use "Refuse and block").'),
                       'mg_approved'    => array( 'it' => 'Nome %s approvato (prima si vedeva come %s)',
                                                  'en' => 'nickname %s approved, it was seen as %s'),
+                      'mg_accepted'    => array( 'it' => 'Utente %s accettato: la password è stata mandata per email.',
+                                                 'en' => 'User %s accepted: the password was sent by e-mail.'),
                       'mg_refused_ok'  => array( 'it' => 'Nome %s rifiutato: continua a giocare come %s',
                                                  'en' => 'Nickname %s refused, it keeps playing seen as %s'),
                       'mg_bad_token'   => array( 'it' => 'Nessuna azione eseguita: dopo l\'apertura della pagina la sessione è cambiata, forse per un nuovo login. Qui sotto c\'è la lista aggiornata: riprova da qui.',
@@ -756,12 +758,20 @@ SELECT usr.*, guar.login AS guar_login
                 if ($id <= 0)
                     continue;
 
+                $is_trans = FALSE;
                 $res = FALSE;
                 do {
                     if (($bdb = BriskDB::create()) == FALSE) {
                         $status .= "1<br>";
                         break;
                     }
+                    /* nothing to change here: booked only not to send the same
+                       mail twice if two administrators ask for it together */
+                    if (($busy = umgmt_book($bdb, $id, "")) != "") {
+                        $status .= $busy;
+                        continue 2;
+                    }
+                    $is_trans = TRUE;
                     // retrieve list added users
                     $mai_sql = sprintf("
 SELECT mail.*, usr.email AS email, usr.login AS login
@@ -783,15 +793,17 @@ SELECT mail.*, usr.email AS email, usr.login AS login
                     $mai_obj = pg_fetch_object($mai_pg, 0);
                     $mail = MailDBItem::MailDBItemFromRecord($mai_obj);
 
-                    if (brisk_mail($mai_obj->email, "Utente Brisk {$mai_obj->login}", $mail->subj, $mail->body_txt, $mail->body_htm) == FALSE) {
+                    if (umgmt_mail("mailed-resend", $mai_obj, $mail->subj, $mail->body_txt, $mail->body_htm) == FALSE) {
                         // mail error
-                        $status .= sprintf("Send mail filed for user id %d<br>\n", $id);
+                        $status .= sprintf("Send mail failed for %s<br>\n", eschtml($mai_obj->login));
                         break;
                     }
                     $status .= sprintf("Mail sent again to %s: SUCCESS<br>", eschtml($mai_obj->login));
                     umgmt_log("mailed-resend", $mai_obj->login);
                     $res = TRUE;
                 } while(FALSE);
+                if ($is_trans)
+                    $bdb->transaction('ROLLBACK'); // only the booking to end
                 if ($res == FALSE) {
                     $status .= sprintf("Error occurred during resend action<br>");
                     break;
@@ -934,7 +946,6 @@ SELECT usr.*, guar.login AS guar_login
                 }
                 $usr_obj = pg_fetch_object($usr_pg, 0);
 
-                printf("KEY: %s: %s %s<br>\n", $id, eschtml($value), eschtml($usr_obj->login));
                 /* new signup: the account already works, with the chosen nickname
                    as login; approved, the temporary nickname and the "*" go away
                    and the others see the login */
@@ -1000,6 +1011,7 @@ Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), eschtml($usr_obj->n
                     echo umgmt_not_saved($bdb, "accept", $usr_obj);
                     continue;
                 }
+                echo umgmt_result('mg_accepted', $usr_obj->code, $usr_obj->login);
                 umgmt_log("accept", $usr_obj->login);
             }
         }
