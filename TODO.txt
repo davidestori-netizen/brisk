@@ -5,6 +5,10 @@
  ------+
    - manage client answer (ping) on closing ws
    - manage 'close' prefs when change visibilty
+   - index_wr.php: the spush daemon sends e-mails itself (invites and messages
+     to the administrators): with a slow mail server the whole site waits, up
+     to 10 seconds for the connection and for each answer. Send them from a
+     separate process
 
 
    - /cont and /rules just during 'bidding' phase
