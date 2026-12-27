@@ -313,6 +313,14 @@ function umgmt_token_field()
     return (sprintf("<input type=\"hidden\" name=\"f_token\" value=\"%s\">\n", umgmt_token()));
 }
 
+/* the attribute of the forms of the imported and of the mailed users: with
+   nothing checked say it, as the main list does, and do not send the form */
+function umgmt_onsubmit_checked()
+{
+    return (sprintf("onsubmit=\"if (this.querySelector('input[type=checkbox]:checked')) return true; alert(%s); return false;\"",
+                    htmlspecialchars(json_encode(umgmt_txt('mg_none')), ENT_QUOTES)));
+}
+
 /* Post/Redirect/Get: the results of an action are kept in a file of the
    temporary directory, named by a random code that only the cookie of the
    browser knows, and the browser is sent back to the list with a GET. A
@@ -423,10 +431,10 @@ function main() {
     $who_line = sprintf("<p>" . umgmt_txt('mg_logged') . "</p>", eschtml($G_umgmt_who),
                         (!($flags & USER_FLAG_TY_ADMIN) ? umgmt_txt('mg_moder') : ""));
 
-    $nocheck = FALSE;
-    if (isset($_GET['f_nocheck'])) {
-        $nocheck = TRUE;
-    }
+    /* nothing is checked, unless the administrator asks for it with f_check in
+       the address: a wrong click on the buttons at the bottom must not touch
+       every player */
+    $check_all = (isset($_GET['f_check']) && ($flags & USER_FLAG_TY_ADMIN));
 
     /* the only check of the token, for all the forms: without it the POST is
        emptied, so no action below can start */
@@ -652,7 +660,7 @@ SELECT usr.*, guar.login AS guar_login
                 $usr_obj = pg_fetch_object($usr_pg, $i);
 
                 $tab_lines .= sprintf("<tr><td><input name=\"f_newuser%d\" type=\"checkbox\" %s></td><td>%s</td><td>%s</td><td>%s</td></tr>\n",
-                                      $usr_obj->code, ($nocheck ? "" : "CHECKED"),
+                                      $usr_obj->code, ($check_all ? "CHECKED" : ""),
                                       eschtml($usr_obj->login), eschtml($usr_obj->guar_login), $usr_obj->lintm);
             }
 
@@ -667,7 +675,7 @@ SELECT usr.*, guar.login AS guar_login
 <body>
 <h2> New imported users management.</h2>
      <?php if ($status != "") { echo "$status"; } ?>
-<form action="<?php echo htmlspecialchars($_SERVER['REQUEST_URI']); ?>" method="POST">
+<form action="<?php echo htmlspecialchars($_SERVER['REQUEST_URI']); ?>" method="POST" <?php echo umgmt_onsubmit_checked(); ?>>
 <?php echo umgmt_token_field(); ?>
 <table class="the_tab">
 <?php
@@ -775,7 +783,7 @@ SELECT usr.*, guar.login AS guar_login
                 $usr_obj = pg_fetch_object($usr_pg, $i);
 
                 $tab_lines .= sprintf("<tr><td><input name=\"f_newuser%d\" type=\"checkbox\" %s></td><td>%s</td><td>%s</td><td>%s</td></tr>\n",
-                                      $usr_obj->code, ($nocheck ? "" : "CHECKED"),
+                                      $usr_obj->code, ($check_all ? "CHECKED" : ""),
                                       eschtml($usr_obj->login), eschtml($usr_obj->guar_login), $usr_obj->lintm);
             }
             ?>
@@ -788,7 +796,7 @@ SELECT usr.*, guar.login AS guar_login
 <body>
 <h2> New mailed users management.</h2>
      <?php if ($status != "") { echo "$status"; } ?>
-<form action="<?php echo htmlspecialchars($_SERVER['REQUEST_URI']); ?>" method="POST">
+<form action="<?php echo htmlspecialchars($_SERVER['REQUEST_URI']); ?>" method="POST" <?php echo umgmt_onsubmit_checked(); ?>>
 <?php echo umgmt_token_field(); ?>
 <table class="the_tab">
 <?php
@@ -1234,14 +1242,12 @@ SELECT usr.*, guar.login AS guar_login
                                      $usr_obj->code, htmlspecialchars($usr_obj->login, ENT_QUOTES),
                                      $usr_obj->code, (int)$usr_obj->nick_req_ver);
 
-                /* the moderators start with nothing checked: a wrong click on the
-                   buttons at the bottom must not touch every player */
                 $tab_lines .= sprintf("<tr%s><td>%s</td><td>%s</td><td>%s</td><td class=\"email\">%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>\n",
                                       ($is_ref ? " style=\"color: #888;\"" : ""),
                                       ($is_ref ? "" : sprintf("<input name=\"f_newuser%d\" type=\"checkbox\"%s %s>",
                                                                $usr_obj->code,
                                                                ($usr_obj->nick_tmp !== NULL ? " data-tmp=\"1\"" : ""),
-                                                               (($nocheck || !($flags & USER_FLAG_TY_ADMIN)) ? "" : "CHECKED")) . $row_login),
+                                                               ($check_all ? "CHECKED" : "")) . $row_login),
                                       ($is_ref ? "<s>" . eschtml($usr_obj->login) . "</s><br><small>" . eschtml(umgmt_txt('mg_refused')) . "</small>"
                                        : eschtml($usr_obj->login)),
                                       ($usr_obj->nick_tmp !== NULL ? eschtml($usr_obj->nick_tmp) . "*" : ""),
