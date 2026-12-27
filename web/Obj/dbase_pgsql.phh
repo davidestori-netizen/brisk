@@ -1102,7 +1102,11 @@ class BriskDB
             if ($i < $n)
                 break;
 
-            if ($this->query("COMMIT") == FALSE) {
+            /* transaction() and not query(), that would repeat the COMMIT on a
+               new connection, where it always succeeds */
+            if ($this->transaction("COMMIT") == FALSE) {
+                log_crit(sprintf("bin5_points_save: COMMIT failed, game not saved: table [%s] date [%d] users [%s] points [%s]",
+                                 $table->table_token, $date, implode(",", $ucodes), implode(",", $pts)));
                 break;
             }
 
