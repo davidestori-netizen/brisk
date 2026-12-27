@@ -127,8 +127,8 @@ Benvenuto e buone partite, mop.<br>',
                                                  'en' => 'nickname %s approved, it was seen as %s'),
                       'mg_refused_ok'  => array( 'it' => 'Nome %s rifiutato: continua a giocare come %s',
                                                  'en' => 'Nickname %s refused, it keeps playing seen as %s'),
-                      'mg_repeated'    => array( 'it' => 'Nessuna azione eseguita: la pagina era vecchia o aperta anche in un\'altra scheda. Qui sotto c\'è la lista aggiornata.',
-                                                 'en' => 'Nothing done: the page was old or open in another tab too. The list below is up to date.'),
+                      'mg_bad_token'   => array( 'it' => 'Nessuna azione eseguita: dopo l\'apertura della pagina la sessione è cambiata, forse per un nuovo login. Qui sotto c\'è la lista aggiornata: riprova da qui.',
+                                                 'en' => 'Nothing done: the session has changed since the page was opened, maybe for a new login. The updated list is below: try again from here.'),
                       'mg_reason_ask'  => array( 'it' => 'Perché rifiuti questo nickname? Facoltativo: se lo scrivi, lo leggerà il giocatore nella mail (massimo 60 caratteri).',
                                                  'en' => 'Why do you refuse this nickname? Optional: if written, the player will read it in the e-mail (60 characters at most).'),
                       'mg_reason_one'  => array( 'it' => 'Stai rifiutando il nickname %s. Motivo facoltativo: se lo scrivi, lo leggerà il giocatore nella mail (massimo 60 caratteri).',
@@ -285,6 +285,30 @@ function umgmt_not_waiting($code, $login)
     return (eschtml(sprintf(umgmt_txt('mg_not_waiting'), ($login != "" ? $login : "#" . $code))) . "<br>\n");
 }
 
+/* the token against the forged requests (CSRF), in every form of the page: the
+   session signed with a key of the server. Another site can make the browser
+   send a form with the cookie of the session, but it cannot know the token.
+   Nothing to keep on the server; it is good for the whole session, in every
+   tab: the old pages are a matter of the checks on the data, see
+   umgmt_row_login() and umgmt_row_ver() */
+function umgmt_token()
+{
+    GLOBAL $G_alarm_passwd, $sess;
+
+    return (hash_hmac('sha256', (string)$sess, hash('sha256', 'umgmt-csrf|' . $G_alarm_passwd)));
+}
+
+function umgmt_token_check()
+{
+    return (isset($_POST['f_token']) && is_string($_POST['f_token'])
+            && hash_equals(umgmt_token(), $_POST['f_token']));
+}
+
+function umgmt_token_field()
+{
+    return (sprintf("<input type=\"hidden\" name=\"f_token\" value=\"%s\">\n", umgmt_token()));
+}
+
 /* Post/Redirect/Get: the results of an action are kept in a file of the
    temporary directory, named by a random code that only the cookie of the
    browser knows, and the browser is sent back to the list with a GET. A
@@ -312,6 +336,16 @@ function umgmt_result_save($status)
     setcookie('umgmt_res', $res_code, array('httponly' => TRUE, 'samesite' => 'Strict'));
 
     return (TRUE);
+}
+
+/* the end of every POST: back to the same page with a GET, that shows the
+   results; it returns only if they cannot be kept */
+function umgmt_result_redirect($status)
+{
+    if (umgmt_result_save($status)) {
+        header("Location: " . $_SERVER['REQUEST_URI'], TRUE, 303);
+        exit;
+    }
 }
 
 /* the results kept by umgmt_result_save(), once: "" if there are none */
@@ -390,6 +424,18 @@ function main() {
         $nocheck = TRUE;
     }
 
+    /* the only check of the token, for all the forms: without it the POST is
+       emptied, so no action below can start */
+    $is_post = (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] == 'POST');
+    if (!$is_post) {
+        /* the results of the action that sent the browser here */
+        $status .= umgmt_result_take();
+    }
+    else if (!umgmt_token_check()) {
+        $status .= eschtml(umgmt_txt('mg_bad_token')) . "<br>";
+        $_POST = array();
+    }
+
     if (isset($_GET['do']) && $_GET['do'] == 'newuser') {
         /* the users imported by hand are a matter of the administrator */
         if (!($flags & USER_FLAG_TY_ADMIN)) {
@@ -452,7 +498,7 @@ SELECT usr.*, guar.login AS guar_login
                     if (($bdb->user_update_flag_ty($usr_obj->code, USER_FLAG_TY_DISABLE,
                                                    TRUE, USER_DIS_REA_NU_ADDED,
                                                    TRUE, USER_DIS_REA_NU_MAILED)) == FALSE) {
-                        echo "fail 2<br>";
+                        $status .= "fail 2<br>";
                         break;
                     }
 
@@ -571,9 +617,10 @@ SELECT usr.*, guar.login AS guar_login
                     break;
                 }
             }
-        } // else if ($action == "accept") {
+        } // else if ($action == "delete") {
 
-
+        if ($is_post)
+            umgmt_result_redirect($status);
 
         do {
             if (($bdb = BriskDB::create()) == FALSE) {
@@ -617,6 +664,7 @@ SELECT usr.*, guar.login AS guar_login
 <h2> New imported users management.</h2>
      <?php if ($status != "") { echo "$status"; } ?>
 <form action="<?php echo htmlspecialchars($_SERVER['REQUEST_URI']); ?>" method="POST">
+<?php echo umgmt_token_field(); ?>
 <table class="the_tab">
 <?php
      echo $tab_lines;
@@ -696,6 +744,9 @@ SELECT mail.*, usr.email AS email, user.login AS login
             } // foreach
         }
 
+        if ($is_post)
+            umgmt_result_redirect($status);
+
         do {
             if (($bdb = BriskDB::create()) == FALSE) {
                 log_crit("stat-day: database connection failed");
@@ -736,6 +787,7 @@ SELECT usr.*, guar.login AS guar_login
 <h2> New mailed users management.</h2>
      <?php if ($status != "") { echo "$status"; } ?>
 <form action="<?php echo htmlspecialchars($_SERVER['REQUEST_URI']); ?>" method="POST">
+<?php echo umgmt_token_field(); ?>
 <table class="the_tab">
 <?php
      echo $tab_lines;
@@ -753,24 +805,6 @@ SELECT usr.*, guar.login AS guar_login
         exit;
     }
     else { // if ($_GET['do'] ...
-        /* every form of the list carries a code used only once, kept also in a
-           cookie: an old page (another tab, the back button) or a form sent
-           from another site do not match and nothing is done. A reload does
-           not send the form again: see umgmt_result_save() */
-        $form_ok = (isset($_POST['f_code']) && isset($_COOKIE['umgmt_code'])
-                    && hash_equals((string)$_COOKIE['umgmt_code'], (string)$_POST['f_code']));
-        $form_code = bin2hex(random_bytes(16));
-        setcookie('umgmt_code', $form_code, array('httponly' => TRUE, 'samesite' => 'Strict'));
-        $is_post = (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] == 'POST');
-        if ($is_post && $form_ok == FALSE) {
-            $status .= eschtml(umgmt_txt('mg_repeated')) . "<br>";
-            $_POST = array();
-        }
-        else if (!$is_post) {
-            /* the results of the action that sent the browser here */
-            $status .= umgmt_result_take();
-        }
-
         /* the buttons at the right of a row: the same action, on that player only */
         if (isset($_POST['f_row']) && preg_match('/^(accept|refuse|delete|ban)_([0-9]+)$/', $_POST['f_row'], $row_match)) {
             foreach (array_keys($_POST) as $key) {
@@ -1122,10 +1156,8 @@ Saluti e buone partite, mop.', $usr_obj->login);
             }
         }
         $status .= ob_get_clean();
-        if ($is_post && umgmt_result_save($status)) {
-            header("Location: " . $_SERVER['REQUEST_URI'], TRUE, 303);
-            exit;
-        }
+        if ($is_post)
+            umgmt_result_redirect($status);
         {
             do {
             if (($bdb = BriskDB::create()) == FALSE) {
@@ -1228,7 +1260,7 @@ SELECT usr.*, guar.login AS guar_login
      <div class="result"><b><?php echo eschtml(umgmt_txt('mg_result')); ?></b><br><?php echo $status; ?><br><a href="<?php echo htmlspecialchars($_SERVER['REQUEST_URI']); ?>"><?php echo eschtml(umgmt_txt('mg_back')); ?></a></div>
      <?php } ?>
      <form action="<?php echo htmlspecialchars($_SERVER['REQUEST_URI']); ?>" method="POST">
-     <input type="hidden" name="f_code" value="<?php echo $form_code; ?>">
+     <?php echo umgmt_token_field(); ?>
      <input type="hidden" name="f_reason" value="">
      <table class="the_tab">
      <?php
