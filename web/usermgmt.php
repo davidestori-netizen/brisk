@@ -139,6 +139,10 @@ Benvenuto e buone partite, mop.<br>',
                                                  'en' => 'Nothing done for %s: it is not waiting for a check any more.'),
                       'mg_refused_nomail' => array( 'it' => 'Nickname %s rifiutato, ma la mail non è partita: avvisa il giocatore.',
                                                  'en' => 'Nickname %s refused, but the e-mail was not sent: tell the player.'),
+                      'mg_approved_nomail' => array( 'it' => 'La mail per %s non è partita: avvisa il giocatore che il nickname è stato approvato.',
+                                                 'en' => 'The e-mail to %s was not sent: tell the player that the nickname was approved.'),
+                      'mg_accepted_nomail' => array( 'it' => 'Utente %s accettato, ma la mail con la password non è partita: avvisa il giocatore, può averne una nuova da "password dimenticata".',
+                                                 'en' => 'User %s accepted, but the e-mail with the password was not sent: tell the player, a new one can be asked with "forgotten password".'),
                       'mg_reason_long' => array( 'it' => 'Motivo troppo lungo: massimo 60 caratteri. Accorcialo.',
                                                  'en' => 'Reason too long: 60 characters at most. Please shorten it.'),
                       'mg_back'        => array( 'it' => 'Torna alla lista',
@@ -503,7 +507,7 @@ SELECT usr.*, guar.login AS guar_login
                     }
 
                     if (($mail_code = $bdb->mail_reserve_code()) == FALSE) {
-                        fprintf(STDERR, "ERROR: mail reserve code FAILED\n");
+                        error_log("usermgmt: mail reserve code FAILED");
                         break;
                     }
                     $hash = md5($curtime . $G_alarm_passwd . $usr_obj->login . $usr_obj->email);
@@ -529,13 +533,13 @@ SELECT usr.*, guar.login AS guar_login
 
                     if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
                         // mail error
-                        fprintf(STDERR, "ERROR: mail send FAILED\n");
+                        error_log("usermgmt: mail send FAILED");
                         break;
                     }
                     // save the mail
                     if ($mail_item->store($bdb) == FALSE) {
                         // store mail error
-                        fprintf(STDERR, "ERROR: store mail FAILED\n");
+                        error_log("usermgmt: store mail FAILED");
                         break;
                     }
                     $status .= sprintf("status change for %s: SUCCESS<br>", eschtml($usr_obj->login));
@@ -895,7 +899,8 @@ da adesso tutti ti vedono con questo nome
 Continui a entrare con <b>\'%s\'</b> e la tua solita password.<br><br>
 Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), eschtml($usr_obj->nick_tmp), eschtml($usr_obj->login));
                     if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
-                        fprintf(STDERR, "ERROR: mail send FAILED\n");
+                        error_log("usermgmt: mail send FAILED");
+                        printf("%s<br>\n", eschtml(sprintf(umgmt_txt('mg_approved_nomail'), $usr_obj->login)));
                     }
                     printf("%s<br>\n", eschtml(sprintf(umgmt_txt('mg_approved'), $usr_obj->login, $usr_obj->nick_tmp)));
                     umgmt_log("accept-nick", $usr_obj->nick_tmp . " -> " . $usr_obj->login);
@@ -938,13 +943,14 @@ Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), eschtml($usr_obj->n
                 $body_htm = sprintf($mlang_umgmt['nu_phtml'][$G_lang],
                                     $usr_obj->login, $passwd);
 
-                log_step(sprintf("[%s], [%s], [%s], [%s]\n", $usr_obj->email, $subj, $body_txt, $body_htm));
+                /* not the text of the mail: it has the password in clear */
+                log_step(sprintf("[%s], [%s]\n", $usr_obj->email, $subj));
 
-
+                /* the account is already active with the new password: a mail not
+                   sent must be told, and the other checked users go on */
                 if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
-                    // mail error
-                    fprintf(STDERR, "ERROR: mail send FAILED\n");
-                    break;
+                    error_log("usermgmt: mail send FAILED");
+                    printf("%s<br>\n", eschtml(sprintf(umgmt_txt('mg_accepted_nomail'), $usr_obj->login)));
                 }
                 umgmt_log("accept", $usr_obj->login);
             }
@@ -1036,7 +1042,7 @@ Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), $reason_htm, eschtm
                         /* the refused request stays (the player still enters with it)
                            but it is marked, so nobody accepts it by mistake */
                         if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
-                            fprintf(STDERR, "ERROR: mail send FAILED\n");
+                            error_log("usermgmt: mail send FAILED");
                             $status .= eschtml(sprintf(umgmt_txt('mg_refused_nomail'), $usr_obj->login)) . "<br>";
                         }
                         umgmt_log("refuse-nick", $usr_obj->login . " (" . $usr_obj->nick_tmp . ") " . str_replace(array("|", "\n", "\r"), " ", $reason));
@@ -1094,7 +1100,7 @@ Saluti e buone partite, mop.', $usr_obj->login);
 
                     if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
                         // mail error
-                        fprintf(STDERR, "ERROR: mail send FAILED\n");
+                        error_log("usermgmt: mail send FAILED");
                         break;
                     }
                     $status .= sprintf("user delete for %s: SUCCESS<br>", eschtml($usr_obj->login));
