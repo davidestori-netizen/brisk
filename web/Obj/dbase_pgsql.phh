@@ -215,6 +215,17 @@ class BriskDB
         if ($cmd != "BEGIN" && $cmd != "COMMIT" && $cmd != "ROLLBACK")
             return FALSE;
 
+        /* not with query(): after an error it connects again and repeats the
+           command there, and a COMMIT with nothing to save always succeeds.
+           The answer to a COMMIT that did not save is "ROLLBACK" */
+        if ($cmd == "COMMIT") {
+            if (($trans_pg = @pg_query($this->dbconn->db(), "COMMIT;")) == FALSE) {
+                error_log('COMMIT failed: ' .  pg_last_error($this->dbconn->db()));
+                return FALSE;
+            }
+            return (pg_result_status($trans_pg, PGSQL_STATUS_STRING) == "COMMIT");
+        }
+
         $trans_sql = sprintf("%s;", $cmd);
         if (($trans_pg  = $this->query($trans_sql)) == FALSE) {
             return FALSE;
@@ -550,6 +561,25 @@ class BriskDB
         }
 
         return TRUE;
+    }
+
+    /* usermgmt.php books the account $code until the end of the transaction,
+       that must be already open; FALSE if someone else has it. It is an
+       advisory lock: only who asks for it sees it, the row stays free. So a
+       mail can be sent in the meantime, and the spush daemon, that serves
+       everybody and writes in users too, never waits for it.
+       No query() here: after an error it tries again on another connection,
+       out of the transaction, and the lock would end at once */
+    function user_book($code)
+    {
+        GLOBAL $G_dbpfx;
+
+        $lock_sql = sprintf("SELECT pg_try_advisory_xact_lock(hashtext('%susermgmt'), %d) AS is_mine;",
+                            $G_dbpfx, $code);
+        if (($lock_pg = @pg_query($this->dbconn->db(), $lock_sql)) == FALSE)
+            return FALSE;
+
+        return (pg_fetch_object($lock_pg, 0)->is_mine == 't');
     }
 
     /* the login of the account $code is approved: its temporary nickname

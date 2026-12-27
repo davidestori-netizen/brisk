@@ -29,6 +29,8 @@ if (!function_exists('mail_secrets')) {
     }
 }
 
+define('BRISK_MAIL_TIMEOUT', 10); // seconds
+
 function brisk_mail($to, $to_name, $subject, $text, $html, $reply_to=NULL)
 {
     GLOBAL $G_admin_mail, $DOCUMENT_ROOT;
@@ -36,6 +38,13 @@ function brisk_mail($to, $to_name, $subject, $text, $html, $reply_to=NULL)
     try {
         $mail = new PHPMailer(TRUE);
         $mail->CharSet = "UTF-8";
+
+        /* do not wait minutes for a slow server: index_wr.php sends from the
+           spush daemon, and there the whole site waits with it. Timeout is for
+           the connection, Timelimit for each answer of the server: both are 300
+           by default. mail_secrets() can still change them */
+        $mail->Timeout = BRISK_MAIL_TIMEOUT;
+        $mail->getSMTPInstance()->Timelimit = BRISK_MAIL_TIMEOUT;
 
         mail_secrets($mail);
         $mail->setFrom($G_admin_mail, 'Brisk Admin');

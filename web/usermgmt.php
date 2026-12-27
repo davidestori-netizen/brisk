@@ -137,12 +137,12 @@ Benvenuto e buone partite, mop.<br>',
                                                  'en' => 'You are accepting the nickname %s. Do you confirm?'),
                       'mg_not_waiting' => array( 'it' => 'Nessuna azione per %s: non è più in attesa di controllo.',
                                                  'en' => 'Nothing done for %s: it is not waiting for a check any more.'),
-                      'mg_refused_nomail' => array( 'it' => 'Nickname %s rifiutato, ma la mail non è partita: avvisa il giocatore.',
-                                                 'en' => 'Nickname %s refused, but the e-mail was not sent: tell the player.'),
-                      'mg_approved_nomail' => array( 'it' => 'La mail per %s non è partita: avvisa il giocatore che il nickname è stato approvato.',
-                                                 'en' => 'The e-mail to %s was not sent: tell the player that the nickname was approved.'),
-                      'mg_accepted_nomail' => array( 'it' => 'Utente %s accettato, ma la mail con la password non è partita: avvisa il giocatore, può averne una nuova da "password dimenticata".',
-                                                 'en' => 'User %s accepted, but the e-mail with the password was not sent: tell the player, a new one can be asked with "forgotten password".'),
+                      'mg_nomail'      => array( 'it' => '%s: la mail non è partita, quindi non è stato cambiato niente. Riprova più tardi.',
+                                                 'en' => '%s: the e-mail was not sent, so nothing was changed. Try again later.'),
+                      'mg_not_saved'   => array( 'it' => '%s: la mail è partita ma la modifica non è stata salvata. Controlla la lista e, se è ancora in attesa, ripeti l\'azione.',
+                                                 'en' => '%s: the e-mail was sent but the change was not saved. Check the list and, if it is still waiting, do it again.'),
+                      'mg_busy'        => array( 'it' => '%s: ci sta già lavorando qualcun altro, riprova tra poco.',
+                                                 'en' => '%s: someone else is working on it right now, try again shortly.'),
                       'mg_reason_long' => array( 'it' => 'Motivo troppo lungo: massimo 60 caratteri. Accorcialo.',
                                                  'en' => 'Reason too long: 60 characters at most. Please shorten it.'),
                       'mg_back'        => array( 'it' => 'Torna alla lista',
@@ -286,7 +286,52 @@ function umgmt_row_ver($code)
 /* the message for a row that is not any more as the form showed it */
 function umgmt_not_waiting($code, $login)
 {
-    return (eschtml(sprintf(umgmt_txt('mg_not_waiting'), ($login != "" ? $login : "#" . $code))) . "<br>\n");
+    return (umgmt_result('mg_not_waiting', $code, $login));
+}
+
+/* Every action on an account goes this way: umgmt_book(), check that it is still
+   as the form showed it, send the mail, and only when it is sent change the
+   account and COMMIT; ROLLBACK if anything goes wrong. A mail not sent changes
+   nothing: the account stays in the list and the action can be done again.
+   The rows are changed after the mail, never before: a row changed and not yet
+   committed would stop who writes on it, the spush daemon too, for all the time
+   of the mail. */
+
+/* open the transaction and book the account $code, against two moderators that
+   act on it together: "" or, with the transaction closed, the message to show */
+function umgmt_book($bdb, $code, $login)
+{
+    if ($bdb->transaction('BEGIN') != FALSE && $bdb->user_book($code))
+        return ("");
+    $bdb->transaction('ROLLBACK');
+    return (umgmt_result('mg_busy', $code, $login));
+}
+
+/* one line of the results about an account */
+function umgmt_result($key, $code, $login)
+{
+    return (eschtml(sprintf(umgmt_txt($key), ($login != "" ? $login : "#" . $code))) . "<br>\n");
+}
+
+/* $what is the action, for the logs; FALSE if the mail is not sent */
+function umgmt_mail($what, $usr_obj, $subj, $body_txt, $body_htm)
+{
+    /* not the text of the mail: it can have the password in clear */
+    log_step(sprintf("[%s], [%s]\n", $usr_obj->email, $subj));
+    if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) != FALSE)
+        return (TRUE);
+    error_log(sprintf("usermgmt: mail send FAILED (%s %s)", $what, $usr_obj->login));
+    umgmt_log("mail-failed", $usr_obj->login . " (" . $what . ")");
+    return (FALSE);
+}
+
+/* the mail is sent but the change is not saved: ROLLBACK and the message */
+function umgmt_not_saved($bdb, $what, $usr_obj)
+{
+    $bdb->transaction('ROLLBACK');
+    error_log(sprintf("usermgmt: mail sent but change NOT SAVED (%s %s)", $what, $usr_obj->login));
+    umgmt_log("not-saved", $usr_obj->login . " (" . $what . ")");
+    return (umgmt_result('mg_not_saved', $usr_obj->code, $usr_obj->login));
 }
 
 /* the token against the forged requests (CSRF), in every form of the page: the
@@ -480,6 +525,12 @@ function main() {
                     if (($bdb = BriskDB::create()) == FALSE)
                         break;
 
+                    if (($busy = umgmt_book($bdb, $id, "")) != "") {
+                        $status .= $busy;
+                        break;
+                    }
+                    $is_trans = TRUE;
+
                     // retrieve list added users
                     $usr_sql = sprintf("
 SELECT usr.*, guar.login AS guar_login
@@ -502,17 +553,6 @@ SELECT usr.*, guar.login AS guar_login
                     }
 
                     $usr_obj = pg_fetch_object($usr_pg, 0);
-
-                    $bdb->transaction('BEGIN');
-                    $is_trans = TRUE;
-
-
-                    if (($bdb->user_update_flag_ty($usr_obj->code, USER_FLAG_TY_DISABLE,
-                                                   TRUE, USER_DIS_REA_NU_ADDED,
-                                                   TRUE, USER_DIS_REA_NU_MAILED)) == FALSE) {
-                        $status .= "fail 2<br>";
-                        break;
-                    }
 
                     if (($mail_code = $bdb->mail_reserve_code()) == FALSE) {
                         error_log("usermgmt: mail reserve code FAILED");
@@ -539,20 +579,22 @@ SELECT usr.*, guar.login AS guar_login
                     $mail_item = new MailDBItem($mail_code, $usr_obj->code, MAIL_TYP_CHECK,
                                                 $curtime, $subj, $body_txt, $body_htm, $hash);
 
-                    if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
-                        // mail error
-                        error_log("usermgmt: mail send FAILED");
+                    if (umgmt_mail("newuser-accept", $usr_obj, $subj, $body_txt, $body_htm) == FALSE) {
+                        $status .= umgmt_result('mg_nomail', $usr_obj->code, $usr_obj->login);
                         break;
                     }
-                    // save the mail
-                    if ($mail_item->store($bdb) == FALSE) {
-                        // store mail error
-                        error_log("usermgmt: store mail FAILED");
+                    // change the state and save the mail
+                    if ($bdb->user_update_flag_ty($usr_obj->code, USER_FLAG_TY_DISABLE,
+                                                  TRUE, USER_DIS_REA_NU_ADDED,
+                                                  TRUE, USER_DIS_REA_NU_MAILED) == FALSE
+                        || $mail_item->store($bdb) == FALSE
+                        || $bdb->transaction('COMMIT') == FALSE) {
+                        $status .= umgmt_not_saved($bdb, "newuser-accept", $usr_obj);
+                        $is_trans = FALSE;
                         break;
                     }
                     $status .= sprintf("status change for %s: SUCCESS<br>", eschtml($usr_obj->login));
                     umgmt_log("newuser-accept", $usr_obj->login);
-                    $bdb->transaction('COMMIT');
                     $res = TRUE;
                 } while(FALSE);
                 if ($res == FALSE) {
@@ -579,6 +621,12 @@ SELECT usr.*, guar.login AS guar_login
                     if (($bdb = BriskDB::create()) == FALSE)
                         break;
 
+                    if (($busy = umgmt_book($bdb, $id, "")) != "") {
+                        $status .= $busy;
+                        break;
+                    }
+                    $is_trans = TRUE;
+
                     // retrieve list added users
                     $usr_sql = sprintf("
 SELECT usr.*, guar.login AS guar_login
@@ -601,9 +649,6 @@ SELECT usr.*, guar.login AS guar_login
                     }
 
                     $usr_obj = pg_fetch_object($usr_pg, 0);
-
-                    $bdb->transaction('BEGIN');
-                    $is_trans = TRUE;
 
                     // retrieve list added users
                     $usr_sql = sprintf("
@@ -864,6 +909,11 @@ SELECT usr.*, guar.login AS guar_login
                 $row_login = umgmt_row_login($id);
                 $row_ver = umgmt_row_ver($id);
 
+                if (($busy = umgmt_book($bdb, $id, $row_login)) != "") {
+                    echo $busy;
+                    continue;
+                }
+
                 // retrieve the user, if it still waits with the login and the request shown in the form
                 $usr_sql = sprintf("
 SELECT usr.*, guar.login AS guar_login
@@ -874,9 +924,11 @@ SELECT usr.*, guar.login AS guar_login
                                    USER_DIS_REA_NU_TOBECHK, $id, escsql($row_login), $row_ver);
                 if (($usr_pg = pg_query($bdb->dbconn->db(), $usr_sql)) == FALSE) {
                     log_crit("stat-day: select from tournaments failed");
+                    $bdb->transaction('ROLLBACK');
                     break;
                 }
                 if (pg_num_rows($usr_pg) != 1) {
+                    $bdb->transaction('ROLLBACK');
                     echo umgmt_not_waiting($id, $row_login);
                     continue;
                 }
@@ -887,10 +939,6 @@ SELECT usr.*, guar.login AS guar_login
                    as login; approved, the temporary nickname and the "*" go away
                    and the others see the login */
                 if ($usr_obj->nick_tmp !== NULL) {
-                    if ($bdb->user_nick_approve($usr_obj->code, $usr_obj->login, $row_ver) == FALSE) {
-                        echo "fail nick approval<br>";
-                        continue;
-                    }
                     $subj = "Brisk: nickname approvato";
                     $body_txt = sprintf('Ciao, sono l\' amministratore del sito di Brisk.
 
@@ -906,43 +954,28 @@ da adesso tutti ti vedono con questo nome
 (il nome provvisorio \'%s\' non vale più).<br>
 Continui a entrare con <b>\'%s\'</b> e la tua solita password.<br><br>
 Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), eschtml($usr_obj->nick_tmp), eschtml($usr_obj->login));
-                    if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
-                        error_log("usermgmt: mail send FAILED");
-                        printf("%s<br>\n", eschtml(sprintf(umgmt_txt('mg_approved_nomail'), $usr_obj->login)));
+                    if (umgmt_mail("accept-nick", $usr_obj, $subj, $body_txt, $body_htm) == FALSE) {
+                        $bdb->transaction('ROLLBACK');
+                        echo umgmt_result('mg_nomail', $usr_obj->code, $usr_obj->login);
+                        continue;
+                    }
+                    if ($bdb->user_nick_approve($usr_obj->code, $usr_obj->login, $row_ver) == FALSE
+                        || $bdb->transaction('COMMIT') == FALSE) {
+                        echo umgmt_not_saved($bdb, "accept-nick", $usr_obj);
+                        continue;
                     }
                     printf("%s<br>\n", eschtml(sprintf(umgmt_txt('mg_approved'), $usr_obj->login, $usr_obj->nick_tmp)));
                     umgmt_log("accept-nick", $usr_obj->nick_tmp . " -> " . $usr_obj->login);
                     continue;
                 }
-                /* change state first and the password after, in one transaction:
-                   before, the password was changed even when the account was not
-                   in the expected state, and the player got no mail */
-                $passwd = passwd_gen();
-
-                if ($bdb->transaction('BEGIN') == FALSE) {
-                    printf("transaction start failed for %s, skipped<br>\n", eschtml($usr_obj->login));
-                    continue;
-                }
-                if (($bdb->user_update_flag_ty($usr_obj->code, USER_FLAG_TY_DISABLE,
-                                               TRUE, USER_DIS_REA_NU_TOBECHK,
-                                               FALSE, USER_DIS_REA_NONE)) == FALSE) {
+                /* an account in an unexpected state is not touched, and gets no mail */
+                if (($usr_obj->type & USER_FLAG_TY_DISABLE) == 0) {
                     $bdb->transaction('ROLLBACK');
                     printf("%s is not waiting for acceptance (unexpected state), skipped<br>\n",
                            eschtml($usr_obj->login));
                     continue;
                 }
-                if (($bdb->user_update_passwd($usr_obj->code, $passwd)) == FALSE) {
-                    $bdb->transaction('ROLLBACK');
-                    printf("password update failed for %s, skipped<br>\n", eschtml($usr_obj->login));
-                    continue;
-                }
-                if ($bdb->transaction('COMMIT') == FALSE) {
-                    $bdb->transaction('ROLLBACK');
-                    printf("save failed for %s, skipped<br>\n", eschtml($usr_obj->login));
-                    continue;
-                }
-
-                $bdb->user_update_login_time($usr_obj->code, 0);
+                $passwd = passwd_gen();
 
                 // send mail
                 $subj = $mlang_umgmt['nu_psubj'][$G_lang];
@@ -950,15 +983,22 @@ Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), eschtml($usr_obj->n
                                     $usr_obj->login, $passwd);
                 $body_htm = sprintf($mlang_umgmt['nu_phtml'][$G_lang],
                                     $usr_obj->login, $passwd);
+                if (umgmt_mail("accept", $usr_obj, $subj, $body_txt, $body_htm) == FALSE) {
+                    $bdb->transaction('ROLLBACK');
+                    echo umgmt_result('mg_nomail', $usr_obj->code, $usr_obj->login);
+                    continue;
+                }
 
-                /* not the text of the mail: it has the password in clear */
-                log_step(sprintf("[%s], [%s]\n", $usr_obj->email, $subj));
-
-                /* the account is already active with the new password: a mail not
-                   sent must be told, and the other checked users go on */
-                if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
-                    error_log("usermgmt: mail send FAILED");
-                    printf("%s<br>\n", eschtml(sprintf(umgmt_txt('mg_accepted_nomail'), $usr_obj->login)));
+                /* the state first and the password after: the password changes only
+                   if the account was in the expected state */
+                if ($bdb->user_update_flag_ty($usr_obj->code, USER_FLAG_TY_DISABLE,
+                                              TRUE, USER_DIS_REA_NU_TOBECHK,
+                                              FALSE, USER_DIS_REA_NONE) == FALSE
+                    || $bdb->user_update_passwd($usr_obj->code, $passwd) == FALSE
+                    || $bdb->user_update_login_time($usr_obj->code, 0) == FALSE
+                    || $bdb->transaction('COMMIT') == FALSE) {
+                    echo umgmt_not_saved($bdb, "accept", $usr_obj);
+                    continue;
                 }
                 umgmt_log("accept", $usr_obj->login);
             }
@@ -981,6 +1021,12 @@ Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), eschtml($usr_obj->n
                     if (($bdb = BriskDB::create()) == FALSE)
                         break;
 
+                    if (($busy = umgmt_book($bdb, $id, $row_login)) != "") {
+                        $status .= $busy;
+                        continue 2;
+                    }
+                    $is_trans = TRUE;
+
                     // retrieve list added users
                     $usr_sql = sprintf("
 SELECT usr.*, guar.login AS guar_login
@@ -998,6 +1044,7 @@ SELECT usr.*, guar.login AS guar_login
                     if (pg_num_rows($usr_pg) != 1) {
                         /* already done, or the player has another nickname now: the
                            other rows go on */
+                        $bdb->transaction('ROLLBACK');
                         $status .= umgmt_not_waiting($id, $row_login);
                         continue 2;
                     }
@@ -1006,6 +1053,7 @@ SELECT usr.*, guar.login AS guar_login
 
                     /* refuse: only a new signup has a nickname to refuse */
                     if ($action == "refuse" && $usr_obj->nick_tmp === NULL) {
+                        $bdb->transaction('ROLLBACK');
                         $status .= eschtml(sprintf(umgmt_txt('mg_no_tmp'), $usr_obj->login)) . "<br>";
                         $res = TRUE;
                         break;
@@ -1024,15 +1072,6 @@ SELECT usr.*, guar.login AS guar_login
                         $reason = mb_substr($reason, 0, 60);
                         $reason_txt = ($reason != "" ? "Motivo: " . $reason . "\n" : "");
                         $reason_htm = ($reason != "" ? "Motivo: " . eschtml($reason) . "<br>\n" : "");
-                        /* the state changes first, and only if it was still waiting:
-                           a refusal saved by nobody, or done twice, sends no mail */
-                        if (($upd_pg = $bdb->query(sprintf("UPDATE %susers SET disa_reas = %d WHERE code = %d AND disa_reas = %d AND login = '%s' AND nick_req_ver = %d;",
-                                                           $G_dbpfx, USER_DIS_REA_NU_NICKREF, $usr_obj->code,
-                                                           USER_DIS_REA_NU_TOBECHK, escsql($usr_obj->login), $row_ver))) == FALSE
-                            || pg_affected_rows($upd_pg) != 1) {
-                            $status .= umgmt_not_waiting($id, $usr_obj->login);
-                            continue 2;
-                        }
                         $nick_page = sprintf("%s://%s/%s/nickreq.php?n=%s", $G_proto, $G_domain, $G_webbase, rawurlencode($usr_obj->login));
                         $subj = "Brisk: nickname rifiutato";
                         $body_txt = sprintf('Ciao, sono l\' amministratore del sito di Brisk.
@@ -1047,33 +1086,24 @@ Il nickname \'%s\' che hai chiesto non ha superato la verifica manuale.<br>
 %sProponine un altro qui:<br>%s<br>
 Fino ad allora entri ancora con quel nome e nel gioco ti vedono come \'%s\'.<br><br>
 Saluti e buone partite, mop.<br>', eschtml($usr_obj->login), $reason_htm, eschtml($nick_page), eschtml($usr_obj->nick_tmp));
+                        if (umgmt_mail("refuse-nick", $usr_obj, $subj, $body_txt, $body_htm) == FALSE) {
+                            $bdb->transaction('ROLLBACK');
+                            $status .= umgmt_result('mg_nomail', $usr_obj->code, $usr_obj->login);
+                            continue 2;
+                        }
                         /* the refused request stays (the player still enters with it)
                            but it is marked, so nobody accepts it by mistake */
-                        if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
-                            error_log("usermgmt: mail send FAILED");
-                            $status .= eschtml(sprintf(umgmt_txt('mg_refused_nomail'), $usr_obj->login)) . "<br>";
+                        if (($upd_pg = $bdb->query(sprintf("UPDATE %susers SET disa_reas = %d WHERE code = %d AND disa_reas = %d AND login = '%s' AND nick_req_ver = %d;",
+                                                           $G_dbpfx, USER_DIS_REA_NU_NICKREF, $usr_obj->code,
+                                                           USER_DIS_REA_NU_TOBECHK, escsql($usr_obj->login), $row_ver))) == FALSE
+                            || pg_affected_rows($upd_pg) != 1
+                            || $bdb->transaction('COMMIT') == FALSE) {
+                            $status .= umgmt_not_saved($bdb, "refuse-nick", $usr_obj);
+                            continue 2;
                         }
                         umgmt_log("refuse-nick", $usr_obj->login . " (" . $usr_obj->nick_tmp . ") " . str_replace(array("|", "\n", "\r"), " ", $reason));
                         $res = TRUE;
                         break;
-                    }
-
-                    $bdb->transaction('BEGIN');
-                    $is_trans = TRUE;
-
-                    /* only if it still waits: done twice, or accepted by someone else
-                       in the meantime, nothing is deleted and no mail is sent */
-                    $del_sql = sprintf("DELETE FROM %susers WHERE code = %d AND disa_reas = %d AND login = '%s' AND nick_req_ver = %d;",
-                                       $G_dbpfx, $usr_obj->code, USER_DIS_REA_NU_TOBECHK, escsql($usr_obj->login), $row_ver);
-
-                    if (($del_pg = pg_query($bdb->dbconn->db(), $del_sql)) == FALSE) {
-                        log_crit(sprintf("Delete user %d failed", $usr_obj->code));
-                        break;
-                    }
-                    if (pg_affected_rows($del_pg) != 1) {
-                        $bdb->transaction('ROLLBACK');
-                        $status .= umgmt_not_waiting($id, $usr_obj->login);
-                        continue 2;
                     }
 
                     // FIXME: add to index_wr.php strings
@@ -1106,14 +1136,22 @@ Saluti e buone partite, mop.', $usr_obj->login);
                     /*                         $usr_obj->guar_login, $usr_obj->login, $confirm_page); */
                     /* } */
 
-                    if (brisk_mail($usr_obj->email, "Utente Brisk {$usr_obj->login}", $subj, $body_txt, $body_htm) == FALSE) {
-                        // mail error
-                        error_log("usermgmt: mail send FAILED");
-                        break;
+                    if (umgmt_mail("delete", $usr_obj, $subj, $body_txt, $body_htm) == FALSE) {
+                        $bdb->transaction('ROLLBACK');
+                        $status .= umgmt_result('mg_nomail', $usr_obj->code, $usr_obj->login);
+                        continue 2;
+                    }
+                    /* only if it still waits as the form showed it */
+                    $del_sql = sprintf("DELETE FROM %susers WHERE code = %d AND disa_reas = %d AND login = '%s' AND nick_req_ver = %d;",
+                                       $G_dbpfx, $usr_obj->code, USER_DIS_REA_NU_TOBECHK, escsql($usr_obj->login), $row_ver);
+                    if (($del_pg = pg_query($bdb->dbconn->db(), $del_sql)) == FALSE
+                        || pg_affected_rows($del_pg) != 1
+                        || $bdb->transaction('COMMIT') == FALSE) {
+                        $status .= umgmt_not_saved($bdb, "delete", $usr_obj);
+                        continue 2;
                     }
                     $status .= sprintf("user delete for %s: SUCCESS<br>", eschtml($usr_obj->login));
                     umgmt_log("delete", $usr_obj->login);
-                    $bdb->transaction('COMMIT');
                     $res = TRUE;
                 } while(FALSE);
                 if ($res == FALSE) {
@@ -1144,11 +1182,17 @@ Saluti e buone partite, mop.', $usr_obj->login);
                 if ($user_code <= 0)
                     continue;
 
+                /* no mail here, but one about this account may be on its way */
+                if (($busy = umgmt_book($bdb, $user_code, umgmt_row_login($user_code))) != "") {
+                    echo $busy;
+                    continue;
+                }
                 $usr_sql = sprintf("SELECT usr.* FROM %susers_vis AS usr
                                         WHERE usr.disa_reas IN (%d, %d) AND usr.code = %d;",
                                    $G_dbpfx, USER_DIS_REA_NU_TOBECHK, USER_DIS_REA_NU_NICKREF, $user_code);
                 if (($usr_pg = pg_query($bdb->dbconn->db(), $usr_sql)) == FALSE
                     || pg_num_rows($usr_pg) != 1) {
+                    $bdb->transaction('ROLLBACK');
                     printf("Inconsistency for code %d, skipped<br>\n", $user_code);
                     continue;
                 }
@@ -1157,7 +1201,9 @@ Saluti e buone partite, mop.', $usr_obj->login);
                 $is_on = (($usr_obj->type & USER_FLAG_TY_DISABLE) == USER_FLAG_TY_DISABLE);
                 if ($bdb->user_update_flag_ty($usr_obj->code, USER_FLAG_TY_DISABLE,
                                               $is_on, (int)$usr_obj->disa_reas,
-                                              TRUE, USER_DIS_REA_BANNED) == FALSE) {
+                                              TRUE, USER_DIS_REA_BANNED) == FALSE
+                    || $bdb->transaction('COMMIT') == FALSE) {
+                    $bdb->transaction('ROLLBACK');
                     printf("Block of %s failed<br>\n", eschtml($usr_obj->login));
                     continue;
                 }
