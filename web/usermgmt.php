@@ -686,9 +686,6 @@ SELECT usr.*, guar.login AS guar_login
         if (isset($_POST['f_resend'])) {
             $action = "resend";
         }
-        else if (isset($_POST['f_delete']) && umgmt_admin_only($flags, $status)) {
-            $action = "delete";
-        }
         else {
             $action = "show";
         }
@@ -710,7 +707,7 @@ SELECT usr.*, guar.login AS guar_login
                     }
                     // retrieve list added users
                     $mai_sql = sprintf("
-SELECT mail.*, usr.email AS email, user.login AS login
+SELECT mail.*, usr.email AS email, usr.login AS login
      FROM %susers AS usr
      JOIN %smails AS mail ON mail.ucode = usr.code
      WHERE mail.ucode = %d AND mail.type = %d",
@@ -734,6 +731,7 @@ SELECT mail.*, usr.email AS email, user.login AS login
                         $status .= sprintf("Send mail filed for user id %d<br>\n", $id);
                         break;
                     }
+                    $status .= sprintf("Mail sent again to %s: SUCCESS<br>", eschtml($mai_obj->login));
                     umgmt_log("mailed-resend", $mai_obj->login);
                     $res = TRUE;
                 } while(FALSE);
@@ -794,7 +792,6 @@ SELECT usr.*, guar.login AS guar_login
 ?>
 </table>
 <input type="submit" name="f_resend" value="Mailed Resend">
-<input type="submit" name="f_delete" value="Mailed Delete">
 </form>
 </body>
 </html>
