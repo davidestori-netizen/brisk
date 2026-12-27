@@ -519,7 +519,7 @@ function index_wr_main(&$brisk, $remote_addr_full, $get, $post, $cookie)
 
                     $confirm_page = sprintf("%s://%s/%s/mailmgr.php?f_act=checkmail&f_code=%d&f_hash=%s",
                                             $G_proto, $G_domain, $G_webbase, $mail_code, $hash);
-                    $subj = $mlang_indwr['nu_msubj'][$G_lang];
+                    $subj = sprintf($mlang_indwr['nu_msubj'][$G_lang], $cli_name);
                     $body_txt = sprintf($mlang_indwr['nu_mtext'][$G_lang],
                                         $user->login, $cli_name, $confirm_page);
                     $body_htm = sprintf($mlang_indwr['nu_mhtml'][$G_lang],

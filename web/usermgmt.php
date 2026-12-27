@@ -564,7 +564,7 @@ SELECT usr.*, guar.login AS guar_login
 
                     $confirm_page = sprintf("%s://%s/%s/mailmgr.php?f_act=checkmail&f_code=%d&f_hash=%s",
                                             $G_proto, $G_domain, $G_webbase, $mail_code, $hash);
-                    $subj = $mlang_indwr['nu_msubj'][$G_lang];
+                    $subj = sprintf($mlang_indwr['nu_msubj'][$G_lang], $usr_obj->login);
                     if (($usr_obj->type & USER_FLAG_TY_APPR) == USER_FLAG_TY_APPR) {
                         $body_txt = sprintf($mlang_indwr['ap_mtext'][$G_lang],
                                             $usr_obj->login, $confirm_page);
